@@ -1,0 +1,9 @@
+[package]
+name = "tcgsearch"
+version = "1.0.0"
+edition = "2021"
+description = "Input search for a tool-assisted run of Pokémon Trading Card Game (GBC)"
+license = "MIT"
+
+[profile.release]
+opt-level = 3

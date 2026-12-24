@@ -1,0 +1,12 @@
+# your own files and working data: never commit these
+rom/
+firmware/
+record/
+vendor/
+downloads/
+work/
+search/target/
+__pycache__/
+*.gbc
+*.gb
+*.sav
