@@ -78,34 +78,21 @@ impl Api {
     }
 }
 
-/// What the CPU did after the glitched jump (06:52fa reached through JumpToFunctionInTable).
+/// What the CPU did around the glitched jump (06:52fa reached through JumpToFunctionInTable).
 #[derive(Clone, Default, Debug)]
 pub struct Trace {
     pub prev: u32,
     pub armed: bool,
-    /// PC interrupted by the "every fourth" timer interrupt while the glitch code was running
-    pub int_pc: Vec<u32>,
-    last_int_from: u32,
-    pub wild_first: u32,
-    pub wild_from: u32,
-    pub wild_last: u32,
-    pub wild_n: u32,
     pub credits: bool,
-    /// cycle offsets in the current frame of the glitched jump and of the interrupt that redirected it
-    pub arm_c: u64,
-    pub int_c: u64,
-    /// cycle offset at which $C502 (second name character) starts running, and frames since trace_on
-    pub name_c: Option<(u32, u64)>,
-    /// same for $C500 reached by sliding through RAM (the Aaron duel)
-    pub name0_c: Option<(u32, u64)>,
+    /// frames since trace_on
     pub frame: u32,
-    /// times (frame, cycle) at which every fourth timer interrupt does its extra work, up to the glitched jump
-    pub quart: Vec<(u32, u64)>,
+    /// frame of the glitched jump, and its cycle offset in that frame
     pub arm_frame: u32,
-    /// farthest address reached while sliding through C000-C4FF, before the first return to ROM other than rst 38
-    pub far: u32,
-    /// (from, to) for jumps between ROM and RAM after the glitch
-    pub hops: Vec<(u32, u32)>,
+    pub arm_c: u64,
+    /// times (frame, cycle) at which every fourth timer interrupt starts its extra work, up to the glitched jump
+    pub quart: Vec<(u32, u64)>,
+    /// the first such time after the jump
+    pub after: Option<(u32, u64)>,
 }
 
 pub struct Tls {
@@ -116,8 +103,7 @@ pub struct Tls {
 
 thread_local! {
     static TLS: UnsafeCell<Tls> = UnsafeCell::new(Tls { keys: 0, polls: 0, t: Trace {
-        prev: 0, armed: false, int_pc: Vec::new(), last_int_from: 0, wild_first: 0, wild_from: 0,
-        wild_last: 0, wild_n: 0, credits: false, arm_c: 0, int_c: 0, name_c: None, name0_c: None, frame: 0, quart: Vec::new(), arm_frame: 0, far: 0, hops: Vec::new() } });
+        prev: 0, armed: false, credits: false, frame: 0, arm_frame: 0, arm_c: 0, quart: Vec::new(), after: None } });
 }
 
 pub fn tls<R>(f: impl FnOnce(&mut Tls) -> R) -> R {
@@ -131,51 +117,19 @@ extern "C" fn input_cb() -> u32 {
     })
 }
 
-#[inline]
-fn is_ram(a: u32) -> bool {
-    (0x8000..0xFF80).contains(&a) && !(0xCAD0..=0xCAD2).contains(&a)
-}
-
 extern "C" fn exec_cb(a: u32, c: u64) {
     tls(|s| {
         let t = &mut s.t;
-        if a == 0x020D && !t.armed {
-            t.quart.push((t.frame, c));
+        if a == 0x020D {
+            if !t.armed {
+                t.quart.push((t.frame, c));
+            } else if t.after.is_none() {
+                t.after = Some((t.frame, c));
+            }
         }
         if t.armed {
-            if a == 0x0050 {
-                t.last_int_from = t.prev;
-                if t.int_c == 0 {
-                    t.int_c = c;
-                }
-            } else if a == 0x020D {
-                if t.int_pc.len() < 8 {
-                    t.int_pc.push(t.last_int_from);
-                }
-            } else if a == 0x3911 || a == 0x57FC && (0x56B0..0x56C8).contains(&t.prev) {
+            if a == 0x3911 || a == 0x57FC && (0x56B0..0x56C8).contains(&t.prev) {
                 t.credits = true;
-            }
-            if a == 0xC502 && t.prev == 0x721D && t.name_c.is_none() {
-                t.name_c = Some((t.frame, c));
-            }
-            if a == 0xC500 && t.name0_c.is_none() {
-                t.name0_c = Some((t.frame, c));
-            }
-            if is_ram(a) {
-                if t.wild_n == 0 {
-                    t.wild_first = a;
-                    t.wild_from = t.prev;
-                }
-                if !is_ram(t.prev) && t.hops.len() < 64 {
-                    t.hops.push((t.prev, a));
-                }
-                if (0xC000..0xC540).contains(&a) && a > t.far {
-                    t.far = a;
-                }
-                t.wild_n += 1;
-                t.wild_last = a;
-            } else if is_ram(t.prev) && t.hops.len() < 64 {
-                t.hops.push((t.prev, a));
             }
         } else if a == 0x52FA && t.prev == 0x05B5 {
             t.armed = true;
@@ -301,6 +255,7 @@ mod tests {
             assert!(t.t.armed);
             assert_eq!(t.t.quart.len(), 40);
             assert_eq!(t.t.quart.last(), Some(&(40, 140)));
+            assert_eq!(t.t.after, Some((40, 900)));
         });
     }
 }

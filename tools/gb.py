@@ -5,6 +5,7 @@ same registers except for the zero flag, so the real file is not needed. If firm
 """
 import ctypes as C
 import hashlib
+import json
 import os
 import struct
 import zipfile
@@ -24,6 +25,8 @@ A, B, SELECT, START, RIGHT, LEFT, UP, DOWN = 1, 2, 4, 8, 16, 32, 64, 128
 POWER = 256
 LOG_ORDER = [UP, DOWN, LEFT, RIGHT, START, SELECT, B, A, POWER]
 LOG_KEY = "LogKey:#Up|Down|Left|Right|Start|Select|B|A|Power|"
+# the BizHawk settings that GB below plays with; a movie made with others would run differently there
+SYNC = {"ConsoleMode": 0, "GBACGB": True, "MulticartCompat": False, "RealTimeRTC": False, "RTCDivisorOffset": 0, "EqualLengthFrames": False}
 
 INPUT_CB = C.CFUNCTYPE(C.c_uint32)
 MEM_CB = C.CFUNCTYPE(None, C.c_uint32, C.c_uint64)
@@ -135,8 +138,12 @@ def load_movie(path):
         keys = list(struct.unpack(f"<{len(b) // 2}H", b))
         need(all(k < 2 * POWER for k in keys), f"{path} is not a .mov of this project: it holds buttons that do not exist")
         return keys
-    out = []
-    for line in zipfile.ZipFile(path).read("Input Log.txt").decode("utf-8-sig").splitlines():
+    z, out = zipfile.ZipFile(path), []
+    need({"Input Log.txt", "SyncSettings.json"} <= set(z.namelist()), f"{path} is not a movie of BizHawk 2.4.1")
+    sync = json.loads(z.read("SyncSettings.json").decode("utf-8-sig")).get("o") or {}
+    other = {k: sync.get(k) for k in SYNC if sync.get(k) != SYNC[k]}
+    need(not other, f"{path} was made with other settings than this tool plays with: {other}")
+    for line in z.read("Input Log.txt").decode("utf-8-sig").splitlines():
         if line.startswith("LogKey:"):
             need(line.strip() == LOG_KEY, f"{path} has other input columns than a Game Boy movie of BizHawk 2.4.1: {line.strip()}")
         elif line.startswith("|"):

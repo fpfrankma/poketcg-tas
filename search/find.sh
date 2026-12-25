@@ -12,6 +12,12 @@ if [ "$FIRST" -gt "$LAST" ]; then echo "no seeds from $FIRST to $LAST"; exit 1; 
 # Windows' own bash (WSL) does not hand these settings on to a Windows program
 if grep -qi microsoft /proc/version 2>/dev/null; then echo "run this in Git Bash, not in WSL"; exit 1; fi
 
+# the 2020 movie has to work in this program first, or every seed would find nothing
+if ! $X phase record | grep "credits true"; then echo "the 2020 movie does not reach the credits here: run tools/setup.py again"; exit 1; fi
+
+# play the movies named in a log from power-on, with the other program
+confirm() { grep CREDITS "$1" | sed 's/.*: \(.*\.mov\).*/\1/' | tr '\n' '\0' | xargs -0 $P tools/check.py; }
+
 # a set without movies is just its count, four bytes
 empty() { [ "$(wc -c < "$1")" -le 4 ]; }
 
@@ -30,13 +36,13 @@ for s in $(seq "$FIRST" "$LAST"); do
   $P tools/sets.py ${N}h.mov.all ${N}s.all 10370
   # every distinct arrival at the deal (same cards, another frame or timer position): race the ending and fire the glitch
   JITTER=10575 SLOT=8 EXTRA=2 $X enders ${N}s.all 120 4 $LIMIT ${N}k_ > ${N}k.txt
-  if grep CREDITS ${N}k.txt; then echo "seed $s: done"; exit; fi
+  if grep CREDITS ${N}k.txt; then confirm ${N}k.txt; echo "seed $s: done"; exit; fi
   # near misses: push the timer into the window with harmless buttons
   if [ -s ${N}k_.all ]; then
     $P tools/sets.py ${N}k_.all ${N}n.all 99999 8   # without the 8 closing presses, which tune adds itself
     LIMIT=$LIMIT FROM=10371 CAP=300 $X tune ${N}n.all 60 4 ${N}w_ | tee ${N}w.txt
     # the lines name the movies written by this run; older ones may still lie around in work/
-    if grep CREDITS ${N}w.txt; then echo "seed $s: done"; exit; fi
+    if grep CREDITS ${N}w.txt; then confirm ${N}w.txt; echo "seed $s: done"; exit; fi
   fi
   echo "seed $s: nothing"
 done

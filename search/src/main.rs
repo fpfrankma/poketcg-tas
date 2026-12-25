@@ -131,8 +131,13 @@ fn ends(env: &Env, ms: &[Vec<u16>]) -> Vec<Vec<u8>> {
 }
 
 /// Play `keys` from `base` untouched: (frames up to and including the jump, cycles from the jump to the every-fourth timer
-/// interrupt, credits reached).
+/// interrupt, credits reached). The cycles are the last such interrupt before the jump plus one period.
 fn natural(g: &mut Gb, base: &[u8], keys: &[u16]) -> Option<(usize, i64, bool)> {
+    measured(g, base, keys).map(|x| (x.0, x.1, x.2))
+}
+
+/// The same, and the cycles to the interrupt that really came, if the game was still there to see it.
+fn measured(g: &mut Gb, base: &[u8], keys: &[u16]) -> Option<(usize, i64, bool, Option<i64>)> {
     g.load(base);
     g.trace_on();
     let mut start = vec![0u64];
@@ -150,7 +155,30 @@ fn natural(g: &mut Gb, base: &[u8], keys: &[u16]) -> Option<(usize, i64, bool)> 
     let at = |f: u32, c: u64| start[f as usize - 1] as i64 + c as i64;
     let jump = at(t.arm_frame, t.arm_c);
     let last = t.quart.iter().map(|q| at(q.0, q.1)).filter(|&q| q < jump).last()?;
-    Some((t.arm_frame as usize, last + 69632 - jump, t.credits))
+    Some((t.arm_frame as usize, last + 69632 - jump, t.credits, t.after.map(|q| at(q.0, q.1) - jump)))
+}
+
+/// What tune compares: the game without the buttons held and the timer's position, and whether the timer handler is at work.
+struct Still(u64, u64, bool);
+impl Still {
+    fn of(g: &Gb) -> Still {
+        Still(explore::sig_still(g), explore::screen(g), explore::in_timer(g))
+    }
+    /// Is g the same game as the unedited run, which goes on through `want` with `keys`? While either of them is inside the timer
+    /// handler they cannot be compared; then the next frames decide. Plays on in g.
+    fn same(g: &mut Gb, want: &[Still], keys: &[u16]) -> bool {
+        for (i, w) in want.iter().enumerate() {
+            let s = Still::of(g);
+            if (s.0, s.1) == (w.0, w.1) {
+                return true;
+            }
+            if !s.2 && !w.2 {
+                return false;
+            }
+            g.step(keys[i]);
+        }
+        false
+    }
 }
 
 struct Rng(u64);
@@ -190,12 +218,15 @@ fn main() {
             let ms: Vec<Vec<u16>> = a[2..].iter().map(|f| if f == "record" { env.rec.clone() } else { movie(f) }).collect();
             for (f, n) in a[2..].iter().zip(parallel(&ms, |m| {
                 let mut g = env.gb(0);
-                let c = m.len() - 14;
+                let c = m.len().saturating_sub(14);
                 m[..c].iter().for_each(|&k| { g.step(k); });
                 let st = g.save();
-                natural(&mut g, &st, &m[c..])
+                measured(&mut g, &st, &m[c..]).map(|x| (c + x.0, x.1, x.2, x.3))
             })) {
-                println!("{f}: {n:?}");
+                match n {
+                    Some((n, at, credits, seen)) => println!("{f}: jump in frame {n}, interrupt at {at} (measured {}), credits {credits}", seen.map_or("nothing".to_string(), |x| x.to_string())),
+                    None => println!("{f}: no jump in the last 14 frames"),
+                }
             }
         }
         // race <from> <to> <width> <slack> <out file> [log every]: beat the record's own inputs between two of its frames
@@ -209,6 +240,7 @@ fn main() {
             let (width, slack): (usize, usize) = (a[4].parse().unwrap(), a[5].parse().unwrap());
             let mut g = env.gb(0);
             let refm = std::env::var("REF").map_or(env.rec.clone(), |f| movie(&f));
+            // REF: another movie to follow instead of the 2020 one. Only here: the other modes and the frame numbers in find.sh are tied to it
             // START: a whole movie whose end corresponds to the reference's frame <from>, or a set of them (.all)
             let pres: Vec<Vec<u16>> = std::env::var("START").map_or(vec![refm[..from].to_vec()], |f| if f.ends_with(".all") { movies(&f) } else { vec![movie(&f)] });
             // CUTDEAL: the movies are complete; use them up to the final shuffle only (<from> must be 10371, the frame before it)
@@ -295,7 +327,7 @@ fn main() {
                     let len = pre.len() + n.path.len();
                     (0..20usize).filter(|i| len + i + tail.len() < refm.len()).filter_map(|i| {
                         let keys: Vec<u16> = vec![0; i].into_iter().chain(tail.iter().copied()).collect();
-                        natural(&mut g, &n.st, &keys).map(|r| (len + r.0, r.1, r.2, i))
+                        natural(&mut g, &n.st, &keys).map(|r| (len + r.0, r.1, r.2, i)).filter(|r| r.0 < refm.len())
                     }).collect::<Vec<_>>()
                 });
                 let mut l: Vec<(usize, i64, bool, usize, usize)> = shots.iter().enumerate().flat_map(|(j, v)| v.iter().map(move |r| (r.0, r.1, r.2, r.3, j))).collect();
@@ -319,13 +351,13 @@ fn main() {
                 for (q, x) in l.iter().filter(|x| x.2).take(5).enumerate() {
                     let n = &w[x.4];
                     let m: Vec<u16> = pre.iter().chain(&n.path).copied().chain(vec![0; x.3]).chain(tail.iter().copied()).take(x.0).collect();
-                    std::fs::write(format!("{}.win{q}", a[6]), m.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+                    std::fs::write(format!("{file}.win{q}"), m.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
                 }
             }
             // length, random count and timer position of every arrival
             if on("LIST") {
                 let t: String = w.iter().map(|n| { g.load(&n.st); format!("{} {:02x} {}\n", n.path.len(), g.rd(0xCACC), explore::until_timer(&g)) }).collect();
-                std::fs::write(format!("{}.txt", a[6]), t).unwrap();
+                std::fs::write(format!("{file}.txt"), t).unwrap();
             }
             // quickest arrival for every random count (and Aaron's deck)
             let mut tab: BTreeMap<(u8, u8), (usize, usize)> = BTreeMap::new();
@@ -338,11 +370,12 @@ fn main() {
             if let Some(n) = w.first() {
                 let out = n.path.clone();
                 println!("written: {} keys, calls {:02x}", out.len(), { g.load(&n.st); g.rd(0xCACC) });
-                std::fs::write(&a[6], out.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+                std::fs::write(file, out.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
             }
         }
         // enders <set.all> <width> <slack> <limit> <out>: from every distinct arrival at the final deal (record frame 10371, right count)
-        // race the ending on its own and fire the glitch; writes the movies that reach the credits, and all endings (<out>.all)
+        // race the ending on its own and fire the glitch. Of arrivals with the same length and timer position only the first is used, or
+        // with ALL=1 one for every game state. Writes the movies that reach the credits, and all endings (<out>.all)
         "enders" => {
             let file = output(&a, 6);
             if format!("{file}.all") == a[2] {
@@ -371,7 +404,8 @@ fn main() {
             let tail: Vec<u16> = refm[10575..].to_vec();
             let t0 = std::time::Instant::now();
             let wins = std::sync::atomic::AtomicUsize::new(0);
-            let all: Vec<Vec<Vec<u16>>> = parallel(&starts, |(len, t, st, m)| {
+            let numbered: Vec<_> = starts.iter().enumerate().collect();
+            let all: Vec<Vec<Vec<u16>>> = parallel(&numbered, |&(start, (len, t, st, m))| {
                 let mut g = env.gb(0);
                 let o = explore::RaceOpt { salt: *t as u64, threads: 1, width, slack, surplus: 3, log: 0, extra, jitter, full: false, per_slot: slot };
                 let w = explore::race(&env, &rf, &refm, 10371, 10575, vec![explore::Racer { st: st.clone(), path: vec![], prog: 10371, since: 10371 }], &o);
@@ -393,12 +427,12 @@ fn main() {
                 if !out.is_empty() {
                     println!("{len} {t} {}", out.iter().map(|(k, x)| format!("{}:{}{}", k.0, k.1, if x.0 { "!" } else { "" })).collect::<Vec<_>>().join(" "));
                 }
-                for (k, x) in &out {
-                    if x.0 {
-                        let i = wins.fetch_add(1, Ordering::Relaxed);
-                        println!("CREDITS {} frames, interrupt at {}: {}{i}.mov", k.0, k.1, a[6]);
-                        std::fs::write(format!("{}{i}.mov", a[6]), x.1.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
-                    }
+                // named after the start and the shot, so that the same search gives the same names
+                for (i, (k, x)) in out.iter().filter(|x| x.1.0).enumerate() {
+                    wins.fetch_add(1, Ordering::Relaxed);
+                    let name = format!("{file}{start}_{i}.mov");
+                    std::fs::write(&name, x.1.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+                    println!("CREDITS {} frames, interrupt at {}: {name}", k.0, k.1);
                 }
                 out.into_values().map(|x| x.1).collect()
             });
@@ -416,6 +450,10 @@ fn main() {
         // switches. FROM = first frame whose timer shifts count; buttons change from 6 frames before such a shift
         "tune" => {
             let file = output(&a, 5);
+            // a harmless button changes neither the settings, the deck nor the cards
+            explore::SETT.store(true, Ordering::Relaxed);
+            explore::EDIT.store(true, Ordering::Relaxed);
+            explore::CARDS.store(true, Ordering::Relaxed);
             let reach: i64 = a[3].parse().unwrap();
             let max: usize = a[4].parse().unwrap();
             let from: usize = std::env::var("FROM").map_or(9860, |x| x.parse().unwrap());
@@ -455,7 +493,8 @@ fn main() {
                     let d = (last + 2 * 139264 - 1184 - t) % 139264;
                     if i >= from && d != 0 {
                         match runs.last_mut() {
-                            Some(r) if i <= r.1 + 3 => { r.1 = i; r.2 = (r.2 + d) % 139264; }
+                            // a window opens 6 frames before its shift and must not reach into the shift before
+                            Some(r) if i <= r.1 + 6 => { r.1 = i; r.2 = (r.2 + d) % 139264; }
                             _ => runs.push((i, i, d)),
                         }
                     }
@@ -470,15 +509,20 @@ fn main() {
                 }
                 let mut cp = vec![];
                 let mut g = env.gb(0);
-                let mut w = 0;
+                // what the game looks like before every frame from the first window on
+                let mut still = vec![];
                 for (i, &k) in m.iter().enumerate() {
-                    if w < win.len() && i == win[w] {
-                        cp.push((g.save(), explore::sig_still(&g), explore::screen(&g), explore::until_timer(&g)));
-                        w += 1;
+                    if win.contains(&i) {
+                        cp.push((g.save(), explore::until_timer(&g)));
+                    }
+                    if i >= win[0] {
+                        still.push(Still::of(&g));
                     }
                     g.step(k);
                 }
-                let mut states: Vec<(Vec<u8>, Vec<u16>, u32)> = vec![(cp[0].0.clone(), m[..win[0]].to_vec(), cp[0].3)];
+                // is an edited run, now before frame i, still the same game?
+                let same = |g: &mut Gb, i: usize| Still::same(g, &still[i - win[0]..(i + 4 - win[0]).min(still.len())], &m[i..]);
+                let mut states: Vec<(Vec<u8>, Vec<u16>, u32)> = vec![(cp[0].0.clone(), m[..win[0]].to_vec(), cp[0].1)];
                 let mut won = None;
                 let mut sizes = vec![];
                 for q in 0..win.len() {
@@ -492,8 +536,6 @@ fn main() {
                         g.load(&cp[q].0);
                         m[win[q]..j].iter().for_each(|&k| { g.step(k); });
                         let st = g.save();
-                        m[j..stop].iter().for_each(|&k| { g.step(k); });
-                        let want = (explore::sig_still(&g), explore::screen(&g));
                         let mut out: BTreeMap<u32, Vec<(usize, u16)>> = BTreeMap::new();
                         // the movie's own key first, then keys that contain it, then the rest
                         let mut ks = masks.clone();
@@ -502,8 +544,9 @@ fn main() {
                             g.load(&st);
                             g.step(k);
                             m[j + 1..stop].iter().for_each(|&k| { g.step(k); });
-                            if (explore::sig_still(&g), explore::screen(&g)) == want {
-                                let e = out.entry(explore::until_timer(&g)).or_default();
+                            let t = explore::until_timer(&g);
+                            if same(&mut g, stop) {
+                                let e = out.entry(t).or_default();
                                 if e.len() < 3 {
                                     e.push((j, k));
                                 }
@@ -530,11 +573,11 @@ fn main() {
                         if q + 1 < win.len() {
                             g.load(&sref[i].0);
                             keys.iter().for_each(|&k| { g.step(k); });
-                            if (explore::sig_still(&g), explore::screen(&g)) != (cp[q + 1].1, cp[q + 1].2) {
+                            let (t, st) = (explore::until_timer(&g), g.save());
+                            if !same(&mut g, end) {
                                 return None;
                             }
-                            let t = explore::until_timer(&g);
-                            Some((g.save(), sref[i].1.iter().copied().chain(keys).collect::<Vec<u16>>(), t, false))
+                            Some((st, sref[i].1.iter().copied().chain(keys).collect::<Vec<u16>>(), t, false))
                         } else {
                             let r = natural(&mut g, &sref[i].0, &keys)?;
                             Some((vec![], sref[i].1.iter().copied().chain(keys).collect::<Vec<u16>>(), (r.1.max(0)) as u32, r.2))
@@ -544,11 +587,13 @@ fn main() {
                     if let Some(x) = next.iter().find(|x| x.3) {
                         won = Some(x.1.clone());
                     }
-                    let goal = if q + 1 < win.len() { cp[q + 1].3 as i64 + 2 * (AIM - p) } else { AIM };
+                    let goal = if q + 1 < win.len() { cp[q + 1].1 as i64 + 2 * (AIM - p) } else { AIM };
                     next.sort_by_key(|x| ((x.2 as i64 - goal).abs(), x.2));
                     next.dedup_by_key(|x| x.2);
                     next.truncate(cap);
-                    sizes.push((nt, next.len(), next.first().map_or(0, |x| x.2 as i64 - goal)));
+                    // normal-speed cycles everywhere; until_timer counts at double speed
+                    let unit = if q + 1 < win.len() { 2 } else { 1 };
+                    sizes.push((nt, next.len(), next.first().map_or(0, |x| (x.2 as i64 - goal) / unit)));
                     states = next.into_iter().map(|x| (x.0, x.1, x.2)).collect();
                     if states.is_empty() {
                         break;
@@ -571,6 +616,7 @@ fn main() {
             explore::PHASE.store(true, Ordering::Relaxed);
             explore::CARDS.store(true, Ordering::Relaxed);
             let (step, width, slack, longest): (u64, usize, i64, usize) = (a[3].parse().unwrap(), a[4].parse().unwrap(), a[5].parse().unwrap(), a[6].parse().unwrap());
+            assert!(step > 0, "the step must be 1 or more");
             let refm = env.rec.clone();
             let mut set = movies(&a[2]);
             set.sort_by_key(|m| m.len());
@@ -661,14 +707,15 @@ fn main() {
                 }
             }
             explore::EDIT.store(true, Ordering::Relaxed);
+            explore::SETT.store(true, Ordering::Relaxed);
             let end: usize = std::env::var("CHECK").unwrap().parse().unwrap();
             explore::CARDS.store(end > 10357, Ordering::Relaxed);
             let r = parallel(&[&env.rec[..end], &m[..]], |k| {
                 let mut g = env.gb(0);
                 k.iter().for_each(|&k| { g.step(k); });
-                (explore::screen(&g), g.rd(0xCACC), g.rd(0xCAC3))
+                (explore::screen(&g), g.rd(0xCACC), explore::until_timer(&g))
             });
-            println!("{} frames for {end}: same screen {}, calls {:02x} vs {:02x}, timer {:02x} vs {:02x}", m.len(), r[0].0 == r[1].0, r[1].1, r[0].1, r[1].2, r[0].2);
+            println!("{} frames for {end}: same screen, deck and settings {}, calls {:02x} vs {:02x}, timer {} vs {}", m.len(), r[0].0 == r[1].0, r[1].1, r[0].1, r[1].2, r[0].2);
             std::fs::write(file, m.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
         }
         // list <set.all> <out.txt>: length, random count and timer position at the end of every movie

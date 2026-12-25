@@ -3,9 +3,8 @@ use crate::gb::*;
 use crate::Env;
 use std::collections::HashSet;
 
-/// What the game can still tell apart: where it is (stack), joypad, cursors, random counter.
 /// Cycles (at double speed) from the frame boundary to the next every-fourth timer interrupt, from the emulator's own saved
-/// clock; a period is 139264.
+/// clock; a period is 139264. If the frame ends between the timer's overflow and the handler's count, the result is 34816 too large.
 pub fn until_timer(g: &Gb) -> u32 {
     thread_local!(static BUF: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(vec![]));
     BUF.with(|b| {
@@ -23,6 +22,7 @@ pub static SETT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// Keep states apart that differ only in the timer's position.
 pub static PHASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What the game can still tell apart: where it is (stack), joypad, cursors, random counter. Not the timer's position.
 pub fn sig(g: &Gb) -> u64 {
     let mut h = 0u64;
     let mut add = |c: u8| h = (h.rotate_left(5) ^ c as u64).wrapping_mul(0x517cc1b727220a95);
@@ -58,7 +58,16 @@ fn settings(g: &Gb) -> [u8; 4] {
     }
 }
 
-/// Like sig, but without the buttons held and the timer's position.
+/// Is the game's timer interrupt handler at work (01E6-021B, or something called from there)? The place it has reached depends on
+/// the timer's position, so states that differ in nothing else look different then.
+pub fn in_timer(g: &Gb) -> bool {
+    let r = g.regs();
+    let (pc, sp) = (r[0] as u16, r[1] as u16);
+    (0x0050..0x0053).contains(&pc) || (0x01E6..=0x021B).contains(&pc) || (0xC000..0xDFE0).contains(&sp)
+        && (0..12).any(|i| (0x01E7..=0x021B).contains(&u16::from_le_bytes([g.rd(sp + 2 * i), g.rd(sp + 2 * i + 1)])))
+}
+
+/// Like sig, but without the buttons held (FF8F to FF91) and FF98.
 pub fn sig_still(g: &Gb) -> u64 {
     let mut h = 0u64;
     let mut add = |c: u8| h = (h.rotate_left(5) ^ c as u64).wrapping_mul(0x517cc1b727220a95);
@@ -248,7 +257,7 @@ pub struct RaceOpt {
     /// random calls in surplus that can still be made up for later
     pub surplus: i32,
     pub log: usize,
-    /// up to this frame of the reference, try harmless extra buttons just before the picture goes off
+    /// up to this frame of the reference, try harmless extra buttons just before the picture goes off and in the first frame (needs PHASE)
     pub jitter: usize,
     /// ... all of them, not just a few
     pub full: bool,
@@ -257,7 +266,7 @@ pub struct RaceOpt {
 }
 
 impl RaceOpt {
-    /// one of the ordinary keys plus a harmless one
+    /// one of the ordinary keys plus a harmless one; `keys` grows on the way, so harmless ones add up
     fn few(&self, k: u16, keys: &[u16]) -> bool {
         keys.iter().any(|&b| k & b == b && [4u16, 2, 32, 64, 36, 68].contains(&(k ^ b)))
     }
@@ -266,7 +275,16 @@ impl RaceOpt {
 /// `refm`: the reference movie; the race starts from `starts` (all at frame `from`, matching the reference at `from`) and
 /// ends when the reference's frame `to` has been matched. The final shuffle needs a fixed number of random calls, so a
 /// frame with a random call costs nothing as long as the surplus can be made up; what counts is frames without one.
+///
+/// This is a heuristic and can miss a faster way: a state is matched at most 4 frames further along the reference than the frames
+/// since its last match; away from the reference's screens, states are merged by `sig` alone, which leaves out the map position and
+/// the deck; random calls are counted against the last matched screen; and the race ends EXTRA frames after the first arrival, even
+/// if that one has the wrong random count.
 pub fn race(env: &Env, r: &Reference, refm: &[u16], from: usize, to: usize, mut starts: Vec<Racer>, o: &RaceOpt) -> Vec<Racer> {
+    // smaller values would drop every state and look like a search that found nothing
+    assert!(o.width >= 4 && o.slack >= 0 && o.per_slot > 0 && o.extra < 1000, "a race needs width 4 or more, slack 0 or more, SLOT 1 or more and EXTRA 0 to 999");
+    assert!(o.jitter == 0 && !o.full || PHASE.load(std::sync::atomic::Ordering::Relaxed), "JITTER and KEYS need PHASE=1");
+    assert!(o.jitter > 0 || !o.full, "KEYS needs JITTER");
     if starts.is_empty() {
         return vec![];
     }
@@ -333,7 +351,7 @@ pub fn race(env: &Env, r: &Reference, refm: &[u16], from: usize, to: usize, mut 
         v.retain(|x| (x.more <= o.surplus || x.more >= 24) && seen.insert((x.key, x.settings)));
         if v.is_empty() && later.is_empty() {
             if o.log > 0 {
-                println!("nothing left at frame {f}");
+                println!("nothing left at race frame {f}");
             }
             break;
         }
@@ -374,7 +392,7 @@ pub fn race(env: &Env, r: &Reference, refm: &[u16], from: usize, to: usize, mut 
                 e.0 += 1;
                 e.1.insert(x.slot);
             });
-            println!("frame {f}: record frame {}, lead {best:+}, {} states: {}", keep[0].prog, keep.len(),
+            println!("race frame {f}: record frame {}, lead {best:+}, {} states: {}", keep[0].prog, keep.len(),
                 m.iter().take(8).map(|(k, n)| format!("{:+}/{:+}x{}({})", -k.0, k.1, n.0, n.1.len())).collect::<Vec<_>>().join(" "));
         }
         front = nodes;
@@ -390,7 +408,7 @@ pub fn race(env: &Env, r: &Reference, refm: &[u16], from: usize, to: usize, mut 
         }
         if top + 200 < f && later.is_empty() {
             if o.log > 0 {
-                println!("lost the way at frame {f}, record frame {top}");
+                println!("lost the way at race frame {f}, record frame {top}");
             }
             break;
         }

@@ -66,6 +66,8 @@ bash search/find.sh
 
 It looks for a movie of at most 10,580 frames, one less than the movie here, and stops at the first one it finds. To search for another of the same length, run `LIMIT=10581 bash search/find.sh`.
 
+Two modes of the search program show the numbers above. `search/target/release/tcgsearch.exe phase record` prints on which cycle after the jump a movie's music routine starts (928 for the 2020 run; for a `.mov` give its name). That is the figure used here, counted on from the interrupt before the jump; the measured one next to it can differ by a few cycles. `tsweep` tries other timer positions.
+
 | path | what it does |
 |---|---|
 | `search/src/explore.rs` | the race: runs many inputs side by side, merges equal game states, keeps the fastest |
