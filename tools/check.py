@@ -1,7 +1,8 @@
 """check.py <movie.bk2 | movie.mov>...: play whole movies from power-on and report frames, time and when the credits start.
 
 Needs rom/poketcg.gbc and vendor/bizhawk-2.4.1/ (see the README). PICTURE=out.png saves the screen two seconds after the end;
-with several movies the files are out-1.png, out-2.png and so on. The exit status is 1 if any movie does not reach the credits.
+with several movies the files are out-1.png, out-2.png and so on. The exit status is 1 if any movie does not reach the credits, or takes another
+number of cycles than its .bk2 says.
 """
 import os
 import sys
@@ -22,6 +23,10 @@ for number, path in enumerate(sys.argv[1:], 1):
     else:
         end = f"credits start in frame {first:,}, {len(movie) - first:,} before the end"
     print(f"{path}: {len(movie):,} frames, {g.cycles:,} cycles, {g.cycles / gb.CLOCK:.2f} s, {end} ({name})")
+    claimed = gb.claimed_cycles(path)
+    if claimed not in (None, g.cycles):
+        print(f"{path}: the file says {claimed:,} cycles")
+        failed += 1
     if os.environ.get("PICTURE"):
         for _ in range(120):
             g.step(0)

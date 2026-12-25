@@ -344,13 +344,13 @@ fn main() {
                 }
                 println!("{} shots faster than the reference, {} different timer positions, {} reach the credits", l.len(), phases.len(), l.iter().filter(|x| x.2).count());
                 let mut near = l.clone();
-                near.sort_by_key(|x| (x.1 - 930).abs());
+                near.sort_by_key(|x| (x.1 - 925).abs());
                 for x in l.iter().filter(|x| x.2).take(5).chain(near.iter().take(5)) {
                     println!("  {} frames, interrupt at {}, credits {}, idle {}, arrival {}", x.0, x.1, x.2, x.3, x.4);
                 }
                 for (q, x) in l.iter().filter(|x| x.2).take(5).enumerate() {
                     let n = &w[x.4];
-                    let m: Vec<u16> = pre.iter().chain(&n.path).copied().chain(vec![0; x.3]).chain(tail.iter().copied()).take(x.0).collect();
+                    let m: Vec<u16> = pre.iter().chain(&n.path).copied().chain(vec![0; x.3]).chain(tail.iter().copied()).chain(std::iter::repeat(0)).take(x.0).collect();
                     std::fs::write(format!("{file}.win{q}"), m.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
                 }
             }
@@ -419,7 +419,11 @@ fn main() {
                         if let Some(r) = natural(&mut g, &n.st, &keys) {
                             let total = len + n.path.len() + r.0;
                             if total <= limit {
-                                out.entry((total, r.1)).or_insert_with(|| (r.2, m.iter().chain(&n.path).copied().chain(keys).take(total).collect()));
+                                // the jump can come in a frame after the last key. Of equal shots, keep one that reaches the credits
+                                let e = out.entry((total, r.1)).or_default();
+                                if e.1.is_empty() || r.2 && !e.0 {
+                                    *e = (r.2, m.iter().chain(&n.path).copied().chain(keys).chain(std::iter::repeat(0)).take(total).collect());
+                                }
                             }
                         }
                     }
@@ -472,12 +476,12 @@ fn main() {
                 (0..=limit - m.len() - tail.len()).filter_map(|i| {
                     let keys: Vec<u16> = vec![0; i].into_iter().chain(tail.iter().copied()).collect();
                     let (n, p, c) = natural(&mut g, &st, &keys)?;
-                    let full: Vec<u16> = m.iter().copied().chain(keys).take(m.len() + n).collect();
+                    let full: Vec<u16> = m.iter().copied().chain(keys).chain(std::iter::repeat(0)).take(m.len() + n).collect();
                     (full.len() <= limit).then_some((full.len(), p, c, full))
                 }).collect()
             });
             let mut c: Vec<(usize, i64, bool, Vec<u16>)> = shots.into_iter().flatten().collect();
-            c.sort_by_key(|x| ((x.1 - AIM).abs(), x.0, x.1));
+            c.sort_by_key(|x| ((x.1 - AIM).abs(), x.0, x.1, !x.2));
             c.dedup_by_key(|x| (x.1, x.0));
             println!("{} arrivals, {} candidates, nearest {:?}", set.len(), c.len(), c.iter().take(12).map(|x| (x.0, x.1, x.2)).collect::<Vec<_>>());
             c.retain(|x| (x.1 - AIM).abs() <= reach);
@@ -708,7 +712,7 @@ fn main() {
             }
             explore::EDIT.store(true, Ordering::Relaxed);
             explore::SETT.store(true, Ordering::Relaxed);
-            let end: usize = std::env::var("CHECK").unwrap().parse().unwrap();
+            let end: usize = std::env::var("CHECK").expect("set CHECK to the record frame at which the pieces end").parse().unwrap();
             explore::CARDS.store(end > 10357, Ordering::Relaxed);
             let r = parallel(&[&env.rec[..end], &m[..]], |k| {
                 let mut g = env.gb(0);

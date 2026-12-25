@@ -208,7 +208,7 @@ impl Gb {
         let lut: Vec<u32> = (0..32768).collect();
         (self.api.setcgbpalette)(self.h, lut.as_ptr());
     }
-    /// The last finished picture, 160 x 144; red in the low five bits (see colours()).
+    /// The emulator's picture buffer, 160 x 144: the last picture, partly the one before it if the last step ended in mid-picture; red in the low five bits (see colours()).
     pub fn picture(&self) -> Vec<u16> {
         let mut b = vec![0u32; 160 * 144];
         (self.api.blitto)(self.h, b.as_mut_ptr(), 160);

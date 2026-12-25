@@ -129,6 +129,15 @@ def boot():
     return make_boot(16694, 185 * 17556), "stand-in boot ROM"
 
 
+def claimed_cycles(path):
+    """The length a .bk2 gives in its header, or None."""
+    if not path.lower().endswith(".bk2"):
+        return None
+    for line in zipfile.ZipFile(path).read("Header.txt").decode("utf-8-sig").splitlines():
+        if line.startswith("CycleCount "):
+            return int(line.split()[1])
+
+
 def load_movie(path):
     """One key mask per frame, from a BizHawk .bk2 or a .mov of this project (two bytes per frame)."""
     if not zipfile.is_zipfile(path):
@@ -247,6 +256,7 @@ class GB:
         self.d.gambatte_setexeccallback(self.h, C.cast(self._exec, C.c_void_p) if fn else None)
 
     def screenshot(self, path):
+        """Save the picture buffer: the last picture, partly the one before it if the last step ended in mid-picture."""
         import zlib
         buf = (C.c_uint32 * (160 * 144))()
         self.d.gambatte_blitto(self.h, buf, 160)
