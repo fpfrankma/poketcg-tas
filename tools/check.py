@@ -1,18 +1,22 @@
 """check.py <movie.bk2 | movie.mov>...: play whole movies from power-on and report frames, time and when the credits start.
 
-Needs rom/poketcg.gbc and vendor/bizhawk-2.4.1/ (see the README). PICTURE=out.png saves the screen two seconds after the end.
+Needs rom/poketcg.gbc and vendor/bizhawk-2.4.1/ (see the README). PICTURE=out.png saves the screen two seconds after the end;
+with several movies the files are out-1.png, out-2.png and so on. The exit status is 1 if any movie does not reach the credits.
 """
 import os
 import sys
 
 import gb
 
+gb.need(len(sys.argv) > 1, "usage: check.py <movie.bk2 | movie.mov>...")
 rom, name = gb.boot()
-for path in sys.argv[1:]:
+failed = 0
+for number, path in enumerate(sys.argv[1:], 1):
     movie = gb.load_movie(path)
     g, first = gb.play(movie, rom)
     if first is None:
         end = "the credits do NOT start"
+        failed += 1
     elif first == len(movie):
         end = "credits start in the last frame"
     else:
@@ -21,5 +25,7 @@ for path in sys.argv[1:]:
     if os.environ.get("PICTURE"):
         for _ in range(120):
             g.step(0)
-        g.screenshot(os.environ["PICTURE"])
+        base, ext = os.path.splitext(os.environ["PICTURE"])
+        g.screenshot(base + (f"-{number}" if len(sys.argv) > 2 else "") + ext)
     g.close()
+sys.exit(1 if failed else 0)

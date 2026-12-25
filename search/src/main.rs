@@ -11,8 +11,30 @@ fn read(p: &str) -> Vec<u8> {
     std::fs::read(p).unwrap_or_else(|e| panic!("{p}: {e} (run this from the project root, after tools/setup.py)"))
 }
 
+/// The keys of a .mov: two bytes per frame.
 fn movie(p: &str) -> Vec<u16> {
-    read(p).chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
+    let b = read(p);
+    let m: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    // this also catches a .bk2, which is a zip file, and presses of Power, which the search does not know
+    if b.len() % 2 != 0 || m.iter().any(|&k| k > 0xff) {
+        panic!("{p} is not a .mov of this project");
+    }
+    m
+}
+
+/// Is an on/off option set? 0 and an empty value mean off.
+fn on(name: &str) -> bool {
+    std::env::var(name).map_or(false, |x| !x.is_empty() && x != "0")
+}
+
+/// The output argument, checked before the work starts: its folder has to exist.
+fn output(a: &[String], i: usize) -> &str {
+    let f = a.get(i).unwrap_or_else(|| panic!("{}: the output name is missing", a[1]));
+    let dir = std::path::Path::new(f).parent().filter(|d| !d.as_os_str().is_empty());
+    if dir.map_or(false, |d| !d.is_dir()) {
+        panic!("{f}: there is no such folder");
+    }
+    f
 }
 
 struct Env {
@@ -57,14 +79,19 @@ fn parallel<T: Sync, R: Send>(jobs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
 /// A set of movies: count, then length and keys of each.
 fn movies(f: &str) -> Vec<Vec<u16>> {
     let b = read(f);
-    let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+    let bad = || -> ! { panic!("{f} is not a set of movies (.all), or it is cut off") };
+    let u = |o: usize| b.get(o..o + 4).map_or_else(|| bad(), |x| u32::from_le_bytes(x.try_into().unwrap()) as usize);
     let mut o = 4;
-    (0..u(0)).map(|_| {
+    let v = (0..u(0)).map(|_| {
         let n = u(o);
-        let v = b[o + 4..o + 4 + 2 * n].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let v = b.get(o + 4..o + 4 + 2 * n).unwrap_or_else(|| bad()).chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         o += 4 + 2 * n;
         v
-    }).collect()
+    }).collect();
+    if o != b.len() {
+        bad();
+    }
+    v
 }
 
 /// The states at the ends of many movies; movies that begin alike are played only once up to where they part.
@@ -173,10 +200,11 @@ fn main() {
         }
         // race <from> <to> <width> <slack> <out file> [log every]: beat the record's own inputs between two of its frames
         "race" => {
-            explore::SETT.store(std::env::var("SETT").is_ok(), Ordering::Relaxed);
-            explore::PHASE.store(std::env::var("PHASE").is_ok(), Ordering::Relaxed);
-            explore::EDIT.store(std::env::var("EDIT").is_ok(), Ordering::Relaxed);
-            explore::CARDS.store(std::env::var("CARDS").is_ok(), Ordering::Relaxed);
+            let file = output(&a, 6);
+            explore::SETT.store(on("SETT"), Ordering::Relaxed);
+            explore::PHASE.store(on("PHASE"), Ordering::Relaxed);
+            explore::EDIT.store(on("EDIT"), Ordering::Relaxed);
+            explore::CARDS.store(on("CARDS"), Ordering::Relaxed);
             let (from, to): (usize, usize) = (a[2].parse().unwrap(), a[3].parse().unwrap());
             let (width, slack): (usize, usize) = (a[4].parse().unwrap(), a[5].parse().unwrap());
             let mut g = env.gb(0);
@@ -185,7 +213,7 @@ fn main() {
             let pres: Vec<Vec<u16>> = std::env::var("START").map_or(vec![refm[..from].to_vec()], |f| if f.ends_with(".all") { movies(&f) } else { vec![movie(&f)] });
             // CUTDEAL: the movies are complete; use them up to the final shuffle only (<from> must be 10371, the frame before it)
             let mut pres = pres;
-            if std::env::var("CUTDEAL").is_ok() {
+            if on("CUTDEAL") {
                 assert!(from == 10371);
                 pres = parallel(&pres, |p| {
                     let mut g = env.gb(0);
@@ -213,7 +241,7 @@ fn main() {
             });
             let mut had = std::collections::HashSet::new();
             let start: Vec<explore::Racer> = start.into_iter().zip(ids).filter(|(_, id)| want.map_or(true, |w| w == id.0) && (want.is_none() || had.insert(*id))).map(|x| x.0).collect();
-            if std::env::var("SHOWSTARTS").is_ok() {
+            if on("SHOWSTARTS") {
                 let mut g = env.gb(0);
                 let mut m: BTreeMap<(usize, u32), usize> = BTreeMap::new();
                 for n in &start {
@@ -258,9 +286,9 @@ fn main() {
                 all.extend(((pre.len() + n.path.len()) as u32).to_le_bytes());
                 pre.iter().chain(&n.path).for_each(|k| all.extend(k.to_le_bytes()));
             }
-            std::fs::write(format!("{}.all", a[6]), all).unwrap();
+            std::fs::write(format!("{file}.all"), all).unwrap();
             // the glitch itself, untouched: play the rest of the reference after 0, 1, 2... idle frames while that still beats it
-            if std::env::var("AIM").is_ok() {
+            if on("AIM") {
                 let tail: Vec<u16> = refm[to..].to_vec();
                 let shots = parallel(&w, |n| {
                     let mut g = env.gb(0);
@@ -295,7 +323,7 @@ fn main() {
                 }
             }
             // length, random count and timer position of every arrival
-            if std::env::var("LIST").is_ok() {
+            if on("LIST") {
                 let t: String = w.iter().map(|n| { g.load(&n.st); format!("{} {:02x} {}\n", n.path.len(), g.rd(0xCACC), explore::until_timer(&g)) }).collect();
                 std::fs::write(format!("{}.txt", a[6]), t).unwrap();
             }
@@ -314,8 +342,12 @@ fn main() {
             }
         }
         // enders <set.all> <width> <slack> <limit> <out>: from every distinct arrival at the final deal (record frame 10371, right count)
-        // race the ending on its own and fire the glitch; writes the movies that reach the credits, and all endings (.all) with LIST
+        // race the ending on its own and fire the glitch; writes the movies that reach the credits, and all endings (<out>.all)
         "enders" => {
+            let file = output(&a, 6);
+            if format!("{file}.all") == a[2] {
+                panic!("the output {file}.all would replace the input");
+            }
             explore::PHASE.store(true, Ordering::Relaxed);
             explore::CARDS.store(true, Ordering::Relaxed);
             let (width, slack, limit): (usize, i64, usize) = (a[3].parse().unwrap(), a[4].parse().unwrap(), a[5].parse().unwrap());
@@ -376,12 +408,14 @@ fn main() {
                 b.extend((m.len() as u32).to_le_bytes());
                 m.iter().for_each(|k| b.extend(k.to_le_bytes()));
             }
-            std::fs::write(format!("{}.all", a[6]), b).unwrap();
+            std::fs::write(format!("{file}.all"), b).unwrap();
             println!("{} shots, {} reach the credits, {:?}", all.len(), wins.into_inner(), t0.elapsed());
         }
         // tune <set.all> <reach> <candidates> <out>: arrivals at the duel menu (record frame 10575) whose timer interrupt falls within
-        // <reach> cycles of the window: shift it into the window with harmless buttons at the screen switches. FROM = first frame to touch
+        // <reach> cycles of 925, near the middle of the window (916 to 932): shift it into the window with harmless buttons at the screen
+        // switches. FROM = first frame whose timer shifts count; buttons change from 6 frames before such a shift
         "tune" => {
+            let file = output(&a, 5);
             let reach: i64 = a[3].parse().unwrap();
             let max: usize = a[4].parse().unwrap();
             let from: usize = std::env::var("FROM").map_or(9860, |x| x.parse().unwrap());
@@ -405,7 +439,7 @@ fn main() {
                 }).collect()
             });
             let mut c: Vec<(usize, i64, bool, Vec<u16>)> = shots.into_iter().flatten().collect();
-            c.sort_by_key(|x| ((x.1 - AIM).abs(), x.0));
+            c.sort_by_key(|x| ((x.1 - AIM).abs(), x.0, x.1));
             c.dedup_by_key(|x| (x.1, x.0));
             println!("{} arrivals, {} candidates, nearest {:?}", set.len(), c.len(), c.iter().take(12).map(|x| (x.0, x.1, x.2)).collect::<Vec<_>>());
             c.retain(|x| (x.1 - AIM).abs() <= reach);
@@ -430,6 +464,10 @@ fn main() {
                 runs.retain(|r| r.2 > 8 && r.2 < 139256);
                 // starts of the windows, checkpoints in between
                 let win: Vec<usize> = runs.iter().map(|r| r.0.saturating_sub(6)).collect();
+                if win.is_empty() {
+                    println!("{n} frames at {p} {ok}: no screen switch from frame {from} on, nothing to change");
+                    continue;
+                }
                 let mut cp = vec![];
                 let mut g = env.gb(0);
                 let mut w = 0;
@@ -517,7 +555,7 @@ fn main() {
                     }
                 }
                 let end = won.map_or("no".to_string(), |x| {
-                    let file = format!("{}{wins}.mov", a[5]);
+                    let file = format!("{file}{wins}.mov");
                     std::fs::write(&file, x.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
                     wins += 1;
                     format!("CREDITS {} frames: {file}", x.len())
@@ -528,7 +566,7 @@ fn main() {
         }
         // tsweep <set.all> <step> <width> <slack> <max ending>: research only. From one arrival at the final deal (record frame 10371,
         // right count) force the music timer to every position, race the ending, and list which positions reach the glitch in how many
-        // frames and by how much the timer interrupt then misses
+        // frames and how many cycles after the jump the timer interrupt then comes. Positions are normal-speed cycles: asked for, measured
         "tsweep" => {
             explore::PHASE.store(true, Ordering::Relaxed);
             explore::CARDS.store(true, Ordering::Relaxed);
@@ -553,7 +591,14 @@ fn main() {
                 let steps = (rem / 128).min(130);
                 g.partial(0, ((rem - steps * 128) / 2) as u32);
                 g.wr(0xFF04, 0);
-                g.wr(0xFF05, (256 - steps as i32) as u8);
+                if steps == 0 {
+                    // due at once: do what the overflow does, reload the timer and ask for the interrupt
+                    let (reload, asked) = (g.rd(0xFF06), g.rd(0xFF0F));
+                    g.wr(0xFF05, reload);
+                    g.wr(0xFF0F, asked | 4);
+                } else {
+                    g.wr(0xFF05, (256 - steps as i32) as u8);
+                }
                 g.wr(0xCAC3, ((4 - j) % 4) as u8);
                 g.step(0);
                 let real = (explore::until_timer(&g) + 1184) % 139264;
@@ -574,7 +619,7 @@ fn main() {
                 }).filter(|x| x.0 <= longest).collect();
                 out.sort();
                 out.dedup();
-                println!("{t} {real} {}", out.iter().map(|x| format!("{}:{}{}", x.0, x.1, if x.2 { "!" } else { "" })).collect::<Vec<_>>().join(" "));
+                println!("{t} {} {}", real / 2, out.iter().map(|x| format!("{}:{}{}", x.0, x.1, if x.2 { "!" } else { "" })).collect::<Vec<_>>().join(" "));
             });
             println!("{} positions, {:?}", res.len(), t0.elapsed());
         }
@@ -582,11 +627,11 @@ fn main() {
         "tailkeys" => {
             let m = movie(&a[2]);
             let back: usize = a[3].parse().unwrap();
-            let c = m.len() - back;
+            let c = m.len().checked_sub(back).unwrap_or_else(|| panic!("the movie has only {} frames", m.len()));
             let mut g = env.gb(0);
             m[..c].iter().for_each(|&k| { g.step(k); });
             let st = g.save();
-            let own = natural(&mut g, &st, &m[c..]).unwrap();
+            let own = natural(&mut g, &st, &m[c..]).unwrap_or_else(|| panic!("no jump, or no timer interrupt before it, in the last {back} frames: try more"));
             println!("own: {own:?}");
             let masks: Vec<u16> = (0..=255u16).filter(|k| k & 0x30 != 0x30 && k & 0xC0 != 0xC0 && k & 0x0F != 0x0F).collect();
             let rows = parallel(&(0..back).collect::<Vec<_>>(), |&j| {
@@ -607,6 +652,7 @@ fn main() {
         }
         // splice <out> <piece...>: pieces are <from>-<to> of the record, or movie files; checks the end against record frame CHECK
         "splice" => {
+            let file = output(&a, 2);
             let mut m: Vec<u16> = vec![];
             for p in &a[3..] {
                 match p.split_once('-').and_then(|(x, y)| Some((x.parse::<usize>().ok()?, y.parse::<usize>().ok()?))) {
@@ -623,17 +669,19 @@ fn main() {
                 (explore::screen(&g), g.rd(0xCACC), g.rd(0xCAC3))
             });
             println!("{} frames for {end}: same screen {}, calls {:02x} vs {:02x}, timer {:02x} vs {:02x}", m.len(), r[0].0 == r[1].0, r[1].1, r[0].1, r[1].2, r[0].2);
-            std::fs::write(&a[2], m.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+            std::fs::write(file, m.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
         }
         // list <set.all> <out.txt>: length, random count and timer position at the end of every movie
         "list" => {
+            let file = output(&a, 3);
             let ms = movies(&a[2]);
             let mut g = env.gb(0);
             let t: String = ends(&env, &ms).iter().zip(&ms).map(|(st, m)| { g.load(st); format!("{} {:02x} {}\n", m.len(), g.rd(0xCACC), explore::until_timer(&g)) }).collect();
-            std::fs::write(&a[3], t).unwrap();
+            std::fs::write(file, t).unwrap();
         }
         // film <set.all> <tail> <after> <out.bin>: pictures of the last <tail> frames of every movie and <after> idle frames beyond
         "film" => {
+            let file = output(&a, 5);
             let ms = movies(&a[2]);
             let (tail, after): (usize, usize) = (a[3].parse().unwrap(), a[4].parse().unwrap());
             let cut: Vec<Vec<u16>> = ms.iter().map(|m| m[..m.len() - tail].to_vec()).collect();
@@ -650,7 +698,7 @@ fn main() {
                 }
                 o
             });
-            std::fs::write(&a[5], v.concat()).unwrap();
+            std::fs::write(file, v.concat()).unwrap();
             println!("{} movies x {} pictures", ms.len(), tail + after);
         }
         x => panic!("unknown mode {x}"),

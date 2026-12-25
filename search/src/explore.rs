@@ -231,7 +231,7 @@ struct Try {
     more: i32,
     /// frames without a random call saved against the reference
     lead: i64,
-    /// coarse position of the timer against the picture
+    /// position of the timer against the picture
     slot: u32,
 }
 
@@ -243,7 +243,7 @@ pub struct RaceOpt {
     pub width: usize,
     /// states whose lead is this much smaller than the best are dropped
     pub slack: i64,
-    /// states kept with the same lead and nearly the same timer position
+    /// states kept with the same lead and the same timer position
     pub per_slot: usize,
     /// random calls in surplus that can still be made up for later
     pub surplus: i32,

@@ -9,6 +9,8 @@ An AI-assisted, tool-assisted run of **Pokémon Trading Card Game** (Game Boy Co
 | [TASVideos 4217M](https://tasvideos.org/4217M) (2020) | 10,583 | 368,703,573 | 2:55.81 |
 | **[`movie/poketcg-10581.bk2`](movie/poketcg-10581.bk2)** | **10,581** | **368,633,946** | **2:55.78** |
 
+Emulated cycles are BizHawk's unit, 2,097,152 a second. The clock cycles further down are half as long.
+
 Same rules as the 2020 run: no resets, no save corruption. It uses the same route and glitch and reuses parts of that run's input, so most of the credit belongs to its author. The last two frames came from a computer search written and run by an AI assistant. Nobody played this by hand, and it is not submitted to TASVideos.
 
 ## What happens in the run
@@ -19,11 +21,11 @@ Same rules as the 2020 run: no resets, no save corruption. It uses the same rout
 
 ## Why two frames were hard
 
-The slide only reaches the credits if the game's music timer interrupts it at the right moment: **916 to 932 clock cycles after the jump, a window of about 4 millionths of a second**. Saving one frame moves that moment by 592 cycles, so a faster run misses by default, and the game hangs or carries on without credits.
+The slide only reaches the credits if the game's music timer interrupts it at the right moment: the music routine has to start **916 to 932 clock cycles after the jump, a window of about 4 millionths of a second**. Saving one frame moves that moment by 592 cycles, so a faster run misses by default, and the game hangs or carries on without credits.
 
-The timer only shifts against the picture while the screen is off, during screen changes. So the search has to be fast *and* arrive with the timer in the right place:
+Apart from that steady drift, the timer only shifts against the picture while the screen is off, during screen changes. So the search has to be fast *and* arrive with the timer in the right place:
 
-- **Race:** follow the 2020 run screen by screen, keeping the fastest inputs. Many small independent races work better than one big one, because they arrive with different timers.
+- **Race:** follow the 2020 run screen by screen, keeping the fastest inputs. The search runs many small independent races instead of one big one, so that they arrive with different timers.
 - **Endings:** from every distinct arrival at the final deal, race the last seconds and fire the glitch. The cards dealt are always the same; what differs is the frame and the timer.
 - **Tune:** take the near misses and nudge the timer with harmless button presses.
 
@@ -54,7 +56,7 @@ The stand-in boot ROM takes exactly as long as the real one. Put the real one at
 
 ## Search for a faster one
 
-This also needs Rust and the 2020 movie, saved as `record/4217M.bk2`.
+This also needs Rust, Git Bash (not the `bash` of WSL) and the 2020 movie, saved as `record/4217M.bk2`.
 
 ```
 python tools/setup.py

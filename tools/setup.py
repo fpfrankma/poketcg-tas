@@ -1,5 +1,4 @@
 """setup.py: check the files you supply and prepare work/ for the search program."""
-import hashlib
 import os
 
 import gb
@@ -9,9 +8,10 @@ for path, what in ((gb.ROM, "your own copy of the game (USA)"), (gb.DLL, "BizHaw
                    (RECORD, "the published movie 4217M from TASVideos (.bk2)")):
     if not os.path.exists(path):
         raise SystemExit(f"missing: {os.path.relpath(path, gb.ROOT)} = {what}")
-assert hashlib.sha1(open(gb.ROM, "rb").read()).hexdigest() == gb.ROM_SHA1, "wrong version of the game"
+gb.need(gb.sha1(gb.ROM) == gb.ROM_SHA1, "rom/poketcg.gbc is not the USA version")
+gb.need(gb.sha1(gb.DLL) == gb.DLL_SHA1, "vendor/bizhawk-2.4.1/dll/libgambatte.dll is not the one from BizHawk 2.4.1")
 movie = gb.load_movie(RECORD)
-assert len(movie) == 10583, f"4217M has 10,583 frames, this file has {len(movie):,}"
+gb.need(len(movie) == 10583, f"4217M has 10,583 frames, this file has {len(movie):,}")
 work = os.path.join(gb.ROOT, "work")
 os.makedirs(work, exist_ok=True)
 keys = b"".join(k.to_bytes(2, "little") for k in movie)

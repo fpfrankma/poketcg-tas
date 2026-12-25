@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# find.sh [first seed] [last seed]: the whole search, from the published 2020 movie to one of at most LIMIT frames.
+# find.sh [first seed] [last seed]: the whole search, from the published 2020 movie to one of at most LIMIT frames. 100 seeds by default.
 # The default is one frame less than the movie in this repository; LIMIT=10581 looks for one of the same length.
-# Run it from the project root after tools/setup.py and `cargo build --release` in search/. One seed took 20 to 40 minutes on a 16-thread PC.
+# Run it in Git Bash from the project root after tools/setup.py and `cargo build --release` in search/. One seed took 20 to 40 minutes on
+# a 16-thread PC. The opening is searched once and kept: delete work/open.mov.all after changing the search program.
 set -eo pipefail
 X=${X:-search/target/release/tcgsearch.exe}; P=${P:-python}
 LIMIT=${LIMIT:-10580}
 export PHASE=1 LIST=1
+FIRST=${1:-1}; LAST=${2:-$((FIRST + 99))}
+if [ "$FIRST" -gt "$LAST" ]; then echo "no seeds from $FIRST to $LAST"; exit 1; fi
+# Windows' own bash (WSL) does not hand these settings on to a Windows program
+if grep -qi microsoft /proc/version 2>/dev/null; then echo "run this in Git Bash, not in WSL"; exit 1; fi
 
 # a set without movies is just its count, four bytes
 empty() { [ "$(wc -c < "$1")" -le 4 ]; }
@@ -14,7 +19,7 @@ empty() { [ "$(wc -c < "$1")" -le 4 ]; }
 { [ -s work/open.mov.all ] && ! empty work/open.mov.all; } || SALT=1 MULTI=12 EXTRA=2 SLOT=3 $X race 500 3780 100 4 work/open.mov > work/open.log
 if empty work/open.mov.all; then echo "the opening found nothing, see work/open.log"; exit 1; fi
 
-for s in $(seq "${1:-1}" "${2:-100}"); do
+for s in $(seq "$FIRST" "$LAST"); do
   N=work/r$s; export SALT=$s
   # many small races per stage instead of one big one, so that the runs stay different from each other
   MULTI=20 STARTS=8  EXTRA=2 SLOT=3  START=work/open.mov.all             $X race 3780 7390  100 5 ${N}t.mov > ${N}t.log   # practice duel

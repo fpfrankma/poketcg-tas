@@ -1,7 +1,7 @@
 """Drive BizHawk 2.4.1's own Game Boy core (libgambatte.dll) from Python.
 
 The console starts with a boot ROM. make_boot() writes a stand-in that takes exactly as long as the real one and hands over the
-same registers, so the real file is not needed. If firmware/cgb_boot.bin exists, boot() uses that instead.
+same registers except for the zero flag, so the real file is not needed. If firmware/cgb_boot.bin exists, boot() uses that instead.
 """
 import ctypes as C
 import hashlib
@@ -11,6 +11,7 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DLL = os.path.join(ROOT, "vendor", "bizhawk-2.4.1", "dll", "libgambatte.dll")
+DLL_SHA1 = "d06cf15530abdb4bc2bb436adf65325b343a7070"      # from BizHawk-2.4.1.zip; the search reads fixed places in its saved states
 ROM = os.path.join(ROOT, "rom", "poketcg.gbc")
 ROM_SHA1 = "0f8670a583255cff3e5b7ca71b5d7454d928fc48"
 REAL_BOOT = os.path.join(ROOT, "firmware", "cgb_boot.bin")
@@ -22,12 +23,26 @@ FRAME = 35112
 A, B, SELECT, START, RIGHT, LEFT, UP, DOWN = 1, 2, 4, 8, 16, 32, 64, 128
 POWER = 256
 LOG_ORDER = [UP, DOWN, LEFT, RIGHT, START, SELECT, B, A, POWER]
+LOG_KEY = "LogKey:#Up|Down|Left|Right|Start|Select|B|A|Power|"
 
 INPUT_CB = C.CFUNCTYPE(C.c_uint32)
 MEM_CB = C.CFUNCTYPE(None, C.c_uint32, C.c_uint64)
 
 
+def need(ok, message):
+    """Stop with a message unless ok. Not an assert, because python -O leaves those out."""
+    if not ok:
+        raise SystemExit("error: " + message)
+
+
+def sha1(path):
+    with open(path, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
 def _load():
+    need(os.path.exists(DLL), "vendor/bizhawk-2.4.1/ is missing: BizHawk 2.4.1, unpacked")
+    need(sha1(DLL) == DLL_SHA1, "vendor/bizhawk-2.4.1/dll/libgambatte.dll is not the one from BizHawk 2.4.1")
     d = C.CDLL(DLL)
     p = C.c_void_p
     sig = {
@@ -106,19 +121,26 @@ def boot():
     """(boot ROM, name): the real one if it is there, else the stand-in."""
     if os.path.exists(REAL_BOOT):
         b = open(REAL_BOOT, "rb").read()
-        assert hashlib.sha1(b).hexdigest() == REAL_BOOT_SHA1, "firmware/cgb_boot.bin is not the Game Boy Color boot ROM"
+        need(hashlib.sha1(b).hexdigest() == REAL_BOOT_SHA1, "firmware/cgb_boot.bin is not the Game Boy Color boot ROM")
         return b, "real boot ROM"
     return make_boot(16694, 185 * 17556), "stand-in boot ROM"
 
 
 def load_movie(path):
     """One key mask per frame, from a BizHawk .bk2 or a .mov of this project (two bytes per frame)."""
-    if not path.endswith(".bk2"):
+    if not zipfile.is_zipfile(path):
+        need(not path.lower().endswith(".bk2"), f"{path} is not a readable .bk2 file")
         b = open(path, "rb").read()
-        return list(struct.unpack(f"<{len(b) // 2}H", b))
+        need(len(b) % 2 == 0, f"{path} is not a .mov of this project: odd length")
+        keys = list(struct.unpack(f"<{len(b) // 2}H", b))
+        need(all(k < 2 * POWER for k in keys), f"{path} is not a .mov of this project: it holds buttons that do not exist")
+        return keys
     out = []
-    for line in zipfile.ZipFile(path).read("Input Log.txt").decode().splitlines():
-        if line.startswith("|"):
+    for line in zipfile.ZipFile(path).read("Input Log.txt").decode("utf-8-sig").splitlines():
+        if line.startswith("LogKey:"):
+            need(line.strip() == LOG_KEY, f"{path} has other input columns than a Game Boy movie of BizHawk 2.4.1: {line.strip()}")
+        elif line.startswith("|"):
+            need(len(line.strip().strip("|")) == len(LOG_ORDER), f"{path} has an input line with other columns: {line.strip()}")
             out.append(sum(bit for ch, bit in zip(line.strip().strip("|"), LOG_ORDER) if ch != "."))
     return out
 
@@ -126,10 +148,14 @@ def load_movie(path):
 def load_set(path):
     """The movies of an .all file."""
     b, o, out = open(path, "rb").read(), 4, []
+    need(len(b) >= 4, f"{path} is not a set of movies (.all)")
     for _ in range(struct.unpack_from("<I", b, 0)[0]):
+        need(o + 4 <= len(b), f"{path} is not a set of movies (.all), or it is cut off")
         n = struct.unpack_from("<I", b, o)[0]
+        need(o + 4 + 2 * n <= len(b), f"{path} is not a set of movies (.all), or it is cut off")
         out.append(list(struct.unpack_from(f"<{n}H", b, o + 4)))
         o += 4 + 2 * n
+    need(o == len(b), f"{path} is not a set of movies (.all): data is left over at the end")
     return out
 
 
@@ -144,8 +170,9 @@ class GB:
     def __init__(self, boot):
         d = self.d = dll()
         self.h = d.gambatte_create()
+        need(os.path.exists(ROM), "rom/poketcg.gbc is missing: your own copy of the game (USA)")
         rom = open(ROM, "rb").read()
-        assert hashlib.sha1(rom).hexdigest() == ROM_SHA1, "rom/poketcg.gbc is not the USA version"
+        need(hashlib.sha1(rom).hexdigest() == ROM_SHA1, "rom/poketcg.gbc is not the USA version")
         self.keys = 0
         self.polled = 0
         r = d.gambatte_loadbios(self.h, boot, len(boot))
