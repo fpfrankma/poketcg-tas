@@ -29,7 +29,7 @@ The timer only shifts against the picture while the screen is off, during screen
 
 About 880 different arrivals went through the ending. The closest one that was fast enough landed on cycle 912, four short. Tuning moved it to 916.
 
-The glitch can only fire at moments 0.033 s apart, and this run uses the first one before the 2020 run's. The next would need about two more frames; no search has reached it yet.
+The glitch can only fire at moments 0.017 s apart, about one frame, and this run uses the second one before the 2020 run's. The next would need about one more frame; no search has reached it yet.
 
 ## Watch it
 
