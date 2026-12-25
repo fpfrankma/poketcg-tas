@@ -22,6 +22,7 @@ type InputCb = extern "C" fn() -> u32;
 #[derive(Clone, Copy)]
 pub struct Api {
     create: extern "C" fn() -> Core,
+    destroy: extern "C" fn(Core),
     loadbios: extern "C" fn(Core, *const u8, u32) -> i32,
     load: extern "C" fn(Core, *const u8, u32, u32) -> i32,
     runfor: extern "C" fn(Core, *mut i16, *mut u32) -> i32,
@@ -55,6 +56,7 @@ impl Api {
             }
             Api {
                 create: f!("create"),
+                destroy: f!("destroy"),
                 loadbios: f!("loadbios"),
                 load: f!("load"),
                 runfor: f!("runfor"),
@@ -97,7 +99,7 @@ pub struct Trace {
     /// same for $C500 reached by sliding through RAM (the Aaron duel)
     pub name0_c: Option<(u32, u64)>,
     pub frame: u32,
-    /// times (frame, cycle) at which every fourth timer interrupt does its extra work
+    /// times (frame, cycle) at which every fourth timer interrupt does its extra work, up to the glitched jump
     pub quart: Vec<(u32, u64)>,
     pub arm_frame: u32,
     /// farthest address reached while sliding through C000-C4FF, before the first return to ROM other than rst 38
@@ -137,7 +139,7 @@ fn is_ram(a: u32) -> bool {
 extern "C" fn exec_cb(a: u32, c: u64) {
     tls(|s| {
         let t = &mut s.t;
-        if a == 0x020D && t.quart.len() < 16 {
+        if a == 0x020D && !t.armed {
             t.quart.push((t.frame, c));
         }
         if t.armed {
@@ -189,6 +191,13 @@ pub struct Gb {
     h: Core,
     snd: Vec<i16>,
     pub slen: usize,
+}
+
+impl Drop for Gb {
+    /// A core holds about 1.5 MB, and the search makes thousands of them.
+    fn drop(&mut self) {
+        (self.api.destroy)(self.h);
+    }
 }
 
 pub const FRAME: u32 = 35112;
@@ -270,5 +279,28 @@ impl Gb {
         let (mut p, mut n) = (std::ptr::null_mut(), 0);
         assert!((self.api.getmemoryarea)(self.h, which, &mut p, &mut n));
         unsafe { std::slice::from_raw_parts(p, n as usize) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The interrupt just before the jump must be in the trace, however long the trace has been running.
+    #[test]
+    fn trace_keeps_the_last_interrupt_before_the_jump() {
+        tls(|t| t.t = Trace::default());
+        for f in 1..=40 {
+            tls(|t| t.t.frame = f);
+            exec_cb(0x020D, 100 + f as u64);
+        }
+        exec_cb(0x05B5, 500);
+        exec_cb(0x52FA, 501);
+        exec_cb(0x020D, 900);
+        tls(|t| {
+            assert!(t.t.armed);
+            assert_eq!(t.t.quart.len(), 40);
+            assert_eq!(t.t.quart.last(), Some(&(40, 140)));
+        });
     }
 }

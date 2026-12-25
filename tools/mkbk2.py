@@ -9,19 +9,16 @@ BITS = [(gb.UP, "U"), (gb.DOWN, "D"), (gb.LEFT, "L"), (gb.RIGHT, "R"), (gb.START
 
 
 def play(movie):
-    g, hits = gb.GB(gb.boot()[0]), []
-    for k in movie[:-10]:
-        g.step(k)
-    g.on_exec(lambda addr, _: hits.append(g.frame) if addr == gb.CREDITS else None)
-    for k in movie[-10:]:
-        g.step(k)
-    g.on_exec(None)
-    return g.cycles, bool(hits)
+    g, first = gb.play(movie, gb.boot()[0])
+    cycles = g.cycles
+    g.close()
+    return cycles, first
 
 
 movie = gb.load_movie(sys.argv[1])
-cycles, reached = play(movie)
-assert reached, "this movie does not reach the credits"
+cycles, first = play(movie)
+assert first is not None, "this movie does not reach the credits"
+assert first == len(movie), f"the credits start in frame {first}: cut the {len(movie) - first} frames after it"
 record = zipfile.ZipFile(os.path.join(gb.ROOT, "record", "4217M.bk2"))
 header = []
 for line in record.read("Header.txt").decode("utf-8-sig").splitlines():
@@ -38,5 +35,5 @@ with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(name, "".join(x + "\r\n" for x in lines))
     z.writestr("SyncSettings.json", record.read("SyncSettings.json"))
 back = gb.load_movie(sys.argv[2])
-assert back == movie and play(back) == (cycles, True)
+assert back == movie and play(back) == (cycles, first)
 print(f"{sys.argv[2]}: {len(back):,} frames, {cycles:,} cycles, reaches the credits")

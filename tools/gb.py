@@ -232,3 +232,17 @@ class GB:
         if self.h:
             self.d.gambatte_destroy(self.h)
             self.h = None
+
+
+def play(movie, rom):
+    """Play a whole movie from power-on: (the console, frame in which the credits code first runs, or None)."""
+    g, first = GB(rom), []
+
+    def watch(addr, _):
+        if addr == CREDITS and not first:
+            first.append(g.frame + 1)       # step() counts a frame when it is over
+    g.on_exec(watch)
+    for k in movie:
+        g.step(k)
+    g.on_exec(None)
+    return g, first[0] if first else None

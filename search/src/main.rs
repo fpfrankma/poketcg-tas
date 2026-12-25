@@ -250,7 +250,8 @@ fn main() {
                 w.sort_by_key(|n| n.path.len());
                 w
             };
-            println!("record {} frames, race {:?} frames, {} winners, {:?}", to - from, w.first().map(|n| n.path.len()), w.len(), t0.elapsed());
+            // both counted from power-on
+            println!("record {to} frames, race {:?} frames, {} winners, {:?}", w.first().map(|n| n.path.len()), w.len(), t0.elapsed());
             // every arrival, for later use: count, then length and keys of each
             let mut all: Vec<u8> = (w.len() as u32).to_le_bytes().to_vec();
             for n in &w {
@@ -515,11 +516,13 @@ fn main() {
                         break;
                     }
                 }
-                println!("{n} frames at {p} {ok}: (choices, timings, distance to goal) {sizes:?} {} {:?}", if won.is_some() { "CREDITS" } else { "no" }, t0.elapsed());
-                if let Some(x) = won {
-                    std::fs::write(format!("{}{wins}.mov", a[5]), x.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+                let end = won.map_or("no".to_string(), |x| {
+                    let file = format!("{}{wins}.mov", a[5]);
+                    std::fs::write(&file, x.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
                     wins += 1;
-                }
+                    format!("CREDITS {} frames: {file}", x.len())
+                });
+                println!("{n} frames at {p} {ok}: (choices, timings, distance to goal) {sizes:?} {:?} {end}", t0.elapsed());
             }
             println!("{wins} movies reach the credits");
         }

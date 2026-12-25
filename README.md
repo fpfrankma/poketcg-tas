@@ -24,10 +24,10 @@ The slide only reaches the credits if the game's music timer interrupts it at th
 The timer only shifts against the picture while the screen is off, during screen changes. So the search has to be fast *and* arrive with the timer in the right place:
 
 - **Race:** follow the 2020 run screen by screen, keeping the fastest inputs. Many small independent races work better than one big one, because they arrive with different timers.
-- **Endings:** from every distinct final deal, race the last seconds and fire the glitch.
+- **Endings:** from every distinct arrival at the final deal, race the last seconds and fire the glitch. The cards dealt are always the same; what differs is the frame and the timer.
 - **Tune:** take the near misses and nudge the timer with harmless button presses.
 
-About 880 different deals went through the ending. The closest one that was fast enough landed on cycle 912, four short. Tuning moved it to 916.
+About 880 different arrivals went through the ending. The closest one that was fast enough landed on cycle 912, four short. Tuning moved it to 916.
 
 The glitch can only fire at moments 0.033 s apart, and this run uses the first one before the 2020 run's. The next would need about two more frames; no search has reached it yet.
 
@@ -37,7 +37,7 @@ Open the `.bk2` in [BizHawk 2.4.1](https://github.com/TASEmulators/BizHawk/relea
 
 ## Check it
 
-`tools/check.py` plays the whole movie on BizHawk's own emulator core and watches for the credits code. It needs Windows, Python 3 and two things of yours:
+`tools/check.py` plays the whole movie on BizHawk's own emulator core and reports the frame in which the credits code first runs. That takes about half a minute. It needs Windows, Python 3 and two things of yours:
 
 - `rom/poketcg.gbc`: your copy of the game
 - `vendor/bizhawk-2.4.1/`: BizHawk 2.4.1, unpacked
@@ -61,6 +61,8 @@ python tools/setup.py
 cd search && cargo build --release && cd ..
 bash search/find.sh
 ```
+
+It looks for a movie of at most 10,580 frames, one less than the movie here, and stops at the first one it finds. To search for another of the same length, run `LIMIT=10581 bash search/find.sh`.
 
 | path | what it does |
 |---|---|

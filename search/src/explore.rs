@@ -49,6 +49,15 @@ pub fn sig(g: &Gb) -> u64 {
     h
 }
 
+/// The saved settings (text speed, animations, skip), or zeros if SETT is off.
+fn settings(g: &Gb) -> [u8; 4] {
+    if SETT.load(std::sync::atomic::Ordering::Relaxed) {
+        g.area(3)[6..10].try_into().unwrap()
+    } else {
+        [0; 4]
+    }
+}
+
 /// Like sig, but without the buttons held and the timer's position.
 pub fn sig_still(g: &Gb) -> u64 {
     let mut h = 0u64;
@@ -112,12 +121,9 @@ pub fn screen(g: &Gb) -> u64 {
         for i in 0xF17..0xF17 + 66 {
             add(w[i] as u64);
         }
-        // saved settings: text speed, animations, skip
-        if SETT.load(std::sync::atomic::Ordering::Relaxed) {
-            for i in 6..10 {
-                add(g.area(3)[i] as u64);
-            }
-        }
+    }
+    if SETT.load(std::sync::atomic::Ordering::Relaxed) {
+        settings(g).into_iter().for_each(|c| add(c as u64));
     }
     if CARDS.load(std::sync::atomic::Ordering::Relaxed) {
         for i in (0x200..0x2BC).chain(0x300..0x3BC) {
@@ -218,6 +224,7 @@ struct Try {
     prog: usize,
     since: usize,
     key: u64,
+    settings: [u8; 4],
     from: usize,
     keys: u16,
     /// random calls more than the reference had at the same point
@@ -260,6 +267,9 @@ impl RaceOpt {
 /// ends when the reference's frame `to` has been matched. The final shuffle needs a fixed number of random calls, so a
 /// frame with a random call costs nothing as long as the surplus can be made up; what counts is frames without one.
 pub fn race(env: &Env, r: &Reference, refm: &[u16], from: usize, to: usize, mut starts: Vec<Racer>, o: &RaceOpt) -> Vec<Racer> {
+    if starts.is_empty() {
+        return vec![];
+    }
     let mut gbs: Vec<Send0> = (0..o.threads).map(|_| Send0(env.gb(0))).collect();
     let (at, calls, switch) = (&r.at, &r.calls, &r.switch);
     let phase = PHASE.load(std::sync::atomic::Ordering::Relaxed);
@@ -272,7 +282,8 @@ pub fn race(env: &Env, r: &Reference, refm: &[u16], from: usize, to: usize, mut 
     front.extend(now);
     let mut won: Vec<Racer> = vec![];
     let mut left = o.extra + 1;
-    while !front.is_empty() && left > 0 {
+    // `front` can be empty for a while: the longer starts are still to come
+    while !(front.is_empty() && later.is_empty()) && left > 0 {
         f += 1;
         let idx: Vec<usize> = (0..front.len()).collect();
         let fr = &front;
@@ -309,7 +320,7 @@ pub fn race(env: &Env, r: &Reference, refm: &[u16], from: usize, to: usize, mut 
                 let key = (sig(g) ^ (t as u64).wrapping_mul(0xC2B2AE3D27D4EB4F) ^ (prog as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ since as u64).wrapping_mul(0xD6E8FEB86659FD93);
                 // the count jumps at the shuffles; states out of step there are sorted out by the cards themselves
                 let lead = prog as i64 - f as i64 + if more.abs() < 24 { more as i64 } else { 0 };
-                out.push(Try { prog, since, key, from: i, keys: k, more, lead, slot: t });
+                out.push(Try { prog, since, key, settings: settings(g), from: i, keys: k, more, lead, slot: t });
                 // the game did not look at the buttons: every other key gives the same
                 if !read {
                     break;
@@ -318,15 +329,15 @@ pub fn race(env: &Env, r: &Reference, refm: &[u16], from: usize, to: usize, mut 
             out
         });
         let mut v: Vec<Try> = res.into_iter().flatten().collect();
-        let mut seen: HashSet<u64> = HashSet::new();
-        v.retain(|x| (x.more <= o.surplus || x.more >= 24) && seen.insert(x.key));
-        if v.is_empty() {
+        let mut seen: HashSet<(u64, [u8; 4])> = HashSet::new();
+        v.retain(|x| (x.more <= o.surplus || x.more >= 24) && seen.insert((x.key, x.settings)));
+        if v.is_empty() && later.is_empty() {
             if o.log > 0 {
                 println!("nothing left at frame {f}");
             }
             break;
         }
-        let best = v.iter().map(|x| x.lead).max().unwrap();
+        let best = v.iter().map(|x| x.lead).max().unwrap_or(0);
         // states with the same lead come in random order
         let salt = o.salt;
         v.sort_by_key(|x| (-x.lead, (x.key ^ salt).wrapping_mul(0x9E3779B97F4A7C15)));
@@ -356,7 +367,7 @@ pub fn race(env: &Env, r: &Reference, refm: &[u16], from: usize, to: usize, mut 
             path.push(x.keys);
             Racer { st: g.save(), path, prog: x.prog, since: x.since }
         });
-        if o.log > 0 && f % o.log == 0 {
+        if o.log > 0 && f % o.log == 0 && !keep.is_empty() {
             let mut m: std::collections::BTreeMap<(i64, i32), (usize, HashSet<u32>)> = Default::default();
             keep.iter().for_each(|x| {
                 let e = m.entry((-x.lead, x.more)).or_default();
@@ -377,7 +388,7 @@ pub fn race(env: &Env, r: &Reference, refm: &[u16], from: usize, to: usize, mut 
             won.extend(w);
             front = r;
         }
-        if top + 200 < f {
+        if top + 200 < f && later.is_empty() {
             if o.log > 0 {
                 println!("lost the way at frame {f}, record frame {top}");
             }
